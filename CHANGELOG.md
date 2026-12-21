@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **fix-list-files-token-budget**: `CachePlan.list_files` and CLI `ctxfeed add` now preview the budgeted `ShardPlan` that `query_repo` serves: the listing is derived from a non-persisting budgeted plan, returns only `plan.ordered_chunks()`, and reports the skipped file count. The cache stays cold (no cache keys or ingest runs persisted).
+- **fix-list-files-token-budget**: `CachePlan.list_files` and CLI `ctxfeed add` now preview the budgeted `ShardPlan` that `query_repo` serves: the listing is derived from a non-persisting budgeted plan, returns only `plan.ordered_chunks()`, and reports the skipped file count (labelled repo-wide when `ctxfeed add` filters to a subpath). The cache stays cold (no cache keys or ingest runs persisted).
 - **fix-cacheplan-model-window**: `CachePlan` reconciles its `TokenBudget` window and API key with a supplied model client (`GLM` 1,000,000; `DeepSeek` 128,000) while preserving an explicit non-default caller window and leaving a caller-shared `IngestConfig` unmutated.
 - **fix-corrupt-cache-page-crash**: a corrupt SQLite data page (intact header/schema) now routes through the existing quarantine/rebuild/degraded fallback instead of crashing `cost` and planning commands with `sqlite3.DatabaseError`.
 - **fix-header-valid-corrupt-cache-quarantine**: a header-valid but truncated/malformed cache file is quarantined to `cache.db.corrupt-<epoch>` and rebuilt, so the on-disk cache heals instead of degrading to memory on every run; a transient lock still degrades without moving the file.

@@ -1,4 +1,4 @@
-[English](README.en.md) | **简体中文**
+[English](./README.en.md) | **简体中文**
 
 <picture>
   <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="assets/presentation/hero-mobile-dark.svg">
@@ -113,12 +113,10 @@ $ .venv/bin/python examples/presentation-demo.py
   <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="assets/presentation/integrations-mobile-dark.svg">
   <source media="(max-width: 640px)" srcset="assets/presentation/integrations-mobile-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/presentation/integrations-dark.svg">
-  <img src="assets/presentation/integrations-light.svg" width="1000" alt="CLI 提供 init、add、cost、mcp。MCP 的 list_files 展示文件与缓存标记，query_repo 提交问题，cost_delta 按仓库内的静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。">
+  <img src="assets/presentation/integrations-light.svg" width="1000" alt="CLI 提供 init、add、cost、mcp。MCP 的 list_files 按 token 预算列出将提供的文件、缓存标记与跳过数量，query_repo 提交问题，cost_delta 按包内静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。">
 </picture>
 
-CLI 提供 init、add、cost、mcp。MCP 的 list_files 展示文件与缓存标记，query_repo 提交问题，cost_delta 按仓库内的静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。
-
-
+CLI 提供 init、add、cost、mcp。MCP 的 list_files 按 token 预算列出将提供的文件、缓存标记与跳过数量，query_repo 提交问题，cost_delta 按包内静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。
 
 ## 配置
 
@@ -129,7 +127,7 @@ CLI 提供 init、add、cost、mcp。MCP 的 list_files 展示文件与缓存标
 已实现预算计划、增量账本、两个适配器与 MCP。后续扩展应以真实仓库问答质量、服务端缓存遥测和供应商配置验证为依据。
 
 - 文件可能因忽略规则、大小或预算被跳过；不能保证任意仓库完整进入上下文。
-- 缓存只保存文件哈希账本；文件损坏或不可写时会被隔离并重建（冷启动），不会让计划命令崩溃。
+- 缓存只保存文件哈希账本；缓存损坏时会被隔离并重建（冷启动），缓存路径不可写时会退化为内存缓存，都不会让计划命令崩溃。
 - token 预算为文件内容和每个文件的提示词包装分别预留；报告中的 tokens 仍是内容 token。
 - dry-run 答案是内置模拟结果，cost 是静态估算；本示例没有调用模型。
 

@@ -2,8 +2,8 @@
 CacheStore, and the IngestEngine dry-run pipeline.
 
 All tests run in dry-run mode (no GLM API key) so they execute in CI
-without network access. They cover the m1 foundation the ShardPlan
-(m2) and the MCP server / CLI (polish) build on.
+without network access. They cover the ingest foundation the ShardPlan,
+MCP server and CLI build on.
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ def test_scan_repo_skips_ignored_dirs(tiny_repo: Path):
     chunks = scan_repo(tiny_repo, IngestConfig())
     paths = [c.path for c in chunks]
     assert not any("node_modules" in p for p in paths)
-    assert not any("__pycache__" in p for c in chunks for p in [c.path])
+    assert not any("__pycache__" in p for p in paths)
 
 
 def test_scan_repo_classifies_stable_prefix(tiny_repo: Path):

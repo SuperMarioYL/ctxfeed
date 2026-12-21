@@ -1,4 +1,4 @@
-**English** | [简体中文](README.md)
+**English** | [简体中文](./README.md)
 
 <picture>
   <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="assets/presentation/hero-mobile-dark.svg">
@@ -113,12 +113,10 @@ $ .venv/bin/python examples/presentation-demo.py
   <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="assets/presentation/integrations-mobile-dark.svg">
   <source media="(max-width: 640px)" srcset="assets/presentation/integrations-mobile-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/presentation/integrations-dark.svg">
-  <img src="assets/presentation/integrations-light.svg" width="1000" alt="The CLI exposes init, add, cost and mcp. MCP list_files shows files and cache markers, query_repo submits a question and cost_delta estimates from repository-defined rates. GLM and DeepSeek are selectable adapters, not automatic runtime failover.">
+  <img src="assets/presentation/integrations-light.svg" width="1000" alt="The CLI exposes init, add, cost and mcp. MCP list_files lists the budgeted files, cache markers and skipped count, query_repo submits a question and cost_delta estimates from static rates defined in the package. GLM and DeepSeek are selectable adapters, not automatic runtime failover.">
 </picture>
 
-The CLI exposes init, add, cost and mcp. MCP list_files shows files and cache markers, query_repo submits a question and cost_delta estimates from repository-defined rates. GLM and DeepSeek are selectable adapters, not automatic runtime failover.
-
-
+The CLI exposes init, add, cost and mcp. MCP list_files lists the budgeted files, cache markers and skipped count, query_repo submits a question and cost_delta estimates from static rates defined in the package. GLM and DeepSeek are selectable adapters, not automatic runtime failover.
 
 ## Configuration
 
@@ -129,7 +127,7 @@ The CLI exposes init, add, cost and mcp. MCP list_files shows files and cache ma
 Budgeted plans, change bookkeeping, two adapters and MCP are implemented. Further work should use real repository-QA results, provider cache telemetry and verified provider configuration.
 
 - Files can be skipped due to ignore rules, size or budget; arbitrary repositories are not guaranteed to fit.
-- The cache stores file hashes only; if it is corrupt or unwritable it is quarantined and rebuilt (a cold start) instead of failing the plan command.
+- The cache stores file hashes only; a corrupt cache is quarantined and rebuilt (a cold start), and an unwritable cache path falls back to memory, so the plan command does not fail.
 - The token budget reserves file content plus each file's prompt wrapper; the reported tokens remain content tokens.
 - Dry-run answers are built-in simulations and cost is a static estimate; this example calls no model.
 

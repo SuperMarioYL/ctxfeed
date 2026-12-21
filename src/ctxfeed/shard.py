@@ -15,11 +15,10 @@ deterministic, prefix-cache-aligned ingest schedule the raw GLM/DeepSeek
 APIs do not provide. Without this, the destroyer verdict says the product
 degenerates to a cost-arbitrage RAG wrapper.
 
-This module builds on the m1 primitives (``FileChunk``, ``TokenBudget``,
-``scan_repo``, ``CacheStore``) defined in :mod:`ctxfeed.ingest`. The m2
-MCP server (polish stage) consumes ``ShardPlan.to_prompt()`` to serve
-repo-wide queries in one round-trip; the m3 CLI (polish stage) consumes
-``ShardPlan.summary()`` for the cost-delta dashboard.
+This module builds on the primitives (``FileChunk``, ``TokenBudget``,
+``scan_repo``, ``CacheStore``) defined in :mod:`ctxfeed.ingest`. The MCP
+server consumes ``ShardPlan.to_prompt()`` to serve repo-wide queries in one
+round-trip; the CLI consumes ``ShardPlan.summary()`` for its plan output.
 
 Design notes:
 - **Centrality hook**: ``repo_body`` ordering uses a cheap cross-reference
@@ -223,7 +222,7 @@ class ShardPlan:
         return list(self.stable_prefix) + list(self.repo_body)
 
     def to_prompt(self, config: IngestConfig | None = None) -> str:
-        """Render the plan as the GLM-5.2 ingest prompt.
+        """Render the plan as the model ingest prompt.
 
         Delegates to :func:`ctxfeed.ingest.format_ingest_prompt` over the
         ordered chunk list. The opening tag + stable_prefix form a
@@ -364,9 +363,8 @@ class ShardPlanBuilder:
 
     Wraps :func:`ctxfeed.ingest.scan_repo` + :func:`build_shard_plan`
     with the :class:`~ctxfeed.ingest.IngestConfig`'s budget and the
-    config's :class:`~ctxfeed.ingest.CacheStore`. The m2 MCP server
-    (polish stage) and m3 CLI (polish stage) use this to turn a repo path
-    into a ready-to-serve ShardPlan.
+    config's :class:`~ctxfeed.ingest.CacheStore`. The MCP server and CLI
+    use this to turn a repo path into a ready-to-serve ShardPlan.
 
     Usage (dry-run, no API key needed)::
 

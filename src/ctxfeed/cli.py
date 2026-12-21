@@ -1,7 +1,6 @@
 """ctxfeed CLI — uvx ctxfeed init / add / cost / mcp.
 
-The m3 milestone deliverable: a typer CLI with rich output. The two
-"star-able" numbers from mvp_plan §1 land here:
+A typer CLI with rich output. The two headline numbers land here:
 
 - ``ctxfeed init``  → files accepted (1000+ vs ChatGPT's 40-file cap)
 - ``ctxfeed cost``  → per-query token cost vs Opus
@@ -116,6 +115,16 @@ def _glm_config_from_env() -> GLMConfig:
     )
 
 
+def _model_has_api_key(model: str) -> bool:
+    """True when the env holds an API key for the selected model."""
+    if model == "deepseek":
+        return bool(os.environ.get("DEEPSEEK_API_KEY", ""))
+    return bool(
+        os.environ.get("ZHIPU_API_KEY", "")
+        or os.environ.get("GLM_API_KEY", "")
+    )
+
+
 def _print_banner(text: str, *, style: str = "cyan") -> None:
     """Print a header banner; falls back to plain print without rich."""
     if _RICH_AVAILABLE:
@@ -175,12 +184,9 @@ def _build_app():
         """
         root = _resolve_repo(repo)
         resolved_model = _resolve_model(model)
-        glm = _glm_config_from_env()
         if not quiet:
             model_label = "GLM-5.2 (1M ctx)" if resolved_model == "glm" else "DeepSeek V4 (128k ctx)"
-            mode = "dry-run" if (
-                resolved_model == "glm" and glm.effective_dry_run()
-            ) else ("dry-run" if resolved_model == "deepseek" and not os.environ.get("DEEPSEEK_API_KEY") else "live")
+            mode = "live" if _model_has_api_key(resolved_model) else "dry-run"
             _print_banner(
                 f"ctxfeed init — {root}\n"
                 f"model={model_label}  mode={mode}"
@@ -274,7 +280,7 @@ def _build_app():
         con = _get_console()
         if not shown:
             con.print(f"[dim]No ingestible files under[/dim] {target}")
-            con.print(f"[dim]{skipped} skipped (over token budget)[/dim]")
+            con.print(f"[dim]{skipped} skipped in repo (over token budget)[/dim]")
             return
         t = Table(title=f"{len(shown)} file(s) under {target}", border_style="bright_black")
         t.add_column("layer", style="dim")
@@ -291,8 +297,9 @@ def _build_app():
         con.print(t)
         total = sum(f["tokens"] for f in shown)
         con.print(f"[bold]{total:,}[/bold] tokens across {len(shown)} file(s)")
-        # v0.11 fix (fix-list-files-token-budget): surface the budget-skipped count.
-        con.print(f"[dim]{skipped} skipped (over token budget)[/dim]")
+        # v0.11 fix (fix-list-files-token-budget): surface the budget-skipped
+        # count. It is repo-wide even when ``shown`` is filtered to a subpath.
+        con.print(f"[dim]{skipped} skipped in repo (over token budget)[/dim]")
 
     @app.command()
     def cost(

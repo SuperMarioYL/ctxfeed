@@ -1,9 +1,9 @@
 """Tests for ctxfeed.shard — ShardPlan, build_shard_plan, ShardPlanBuilder,
 centrality scoring, and cache-aware delta behavior.
 
-All tests run in dry-run mode (no GLM API key). They cover the m2
-primitive (cache-aware ingest ordering) the MCP server + CLI (polish)
-consume.
+All tests run in dry-run mode (no GLM API key). They cover the ShardPlan
+primitive (budgeted, cache-aware ingest ordering) that the MCP server and
+CLI consume.
 """
 
 from __future__ import annotations
@@ -98,7 +98,8 @@ def test_build_shard_plan_budget_fit(repo_with_centrality: Path, budget: TokenBu
     chunks = scan_repo(repo_with_centrality, IngestConfig())
     plan = build_shard_plan(chunks, budget)
     assert plan.total_tokens == sum(c.tokens for c in plan.ordered_chunks())
-    assert plan.total_tokens <= budget.window - budget.headroom + plan.total_tokens  # sanity
+    assert plan.total_tokens + plan.envelope_tokens <= budget.window - budget.headroom
+    assert plan.envelope_tokens > 0
     assert plan.fit_ratio > 0.0
     assert plan.files == len(plan.stable_prefix) + len(plan.repo_body)
 

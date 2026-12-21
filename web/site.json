@@ -140,15 +140,15 @@
           "en": "Capabilities and integration"
         },
         "body": {
-          "zh": "CLI 提供 init、add、cost、mcp。MCP 的 list_files 展示文件与缓存标记，query_repo 提交问题，cost_delta 按仓库内的静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。",
-          "en": "The CLI exposes init, add, cost and mcp. MCP list_files shows files and cache markers, query_repo submits a question and cost_delta estimates from repository-defined rates. GLM and DeepSeek are selectable adapters, not automatic runtime failover."
+          "zh": "CLI 提供 init、add、cost、mcp。MCP 的 list_files 按 token 预算列出将提供的文件、缓存标记与跳过数量，query_repo 提交问题，cost_delta 按包内静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。",
+          "en": "The CLI exposes init, add, cost and mcp. MCP list_files lists the budgeted files, cache markers and skipped count, query_repo submits a question and cost_delta estimates from static rates defined in the package. GLM and DeepSeek are selectable adapters, not automatic runtime failover."
         },
         "image": {
           "light": "/assets/presentation/integrations-light.svg",
           "dark": "/assets/presentation/integrations-dark.svg",
           "alt": {
-            "zh": "CLI 提供 init、add、cost、mcp。MCP 的 list_files 展示文件与缓存标记，query_repo 提交问题，cost_delta 按仓库内的静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。",
-            "en": "The CLI exposes init, add, cost and mcp. MCP list_files shows files and cache markers, query_repo submits a question and cost_delta estimates from repository-defined rates. GLM and DeepSeek are selectable adapters, not automatic runtime failover."
+            "zh": "CLI 提供 init、add、cost、mcp。MCP 的 list_files 按 token 预算列出将提供的文件、缓存标记与跳过数量，query_repo 提交问题，cost_delta 按包内静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。",
+            "en": "The CLI exposes init, add, cost and mcp. MCP list_files lists the budgeted files, cache markers and skipped count, query_repo submits a question and cost_delta estimates from static rates defined in the package. GLM and DeepSeek are selectable adapters, not automatic runtime failover."
           },
           "mobile": {
             "light": "/assets/presentation/integrations-mobile-light.svg",
@@ -164,8 +164,8 @@
           "en": "Usage"
         },
         "body": {
-          "zh": "CLI 提供 init、add、cost、mcp。MCP 的 list_files 展示文件与缓存标记，query_repo 提交问题，cost_delta 按仓库内的静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。",
-          "en": "The CLI exposes init, add, cost and mcp. MCP list_files shows files and cache markers, query_repo submits a question and cost_delta estimates from repository-defined rates. GLM and DeepSeek are selectable adapters, not automatic runtime failover."
+          "zh": "CLI 提供 init、add、cost、mcp。MCP 的 list_files 按 token 预算列出将提供的文件、缓存标记与跳过数量，query_repo 提交问题，cost_delta 按包内静态费率估算。GLM 与 DeepSeek 是可选适配器，不会自动完成模型供应商间的运行时故障切换。",
+          "en": "The CLI exposes init, add, cost and mcp. MCP list_files lists the budgeted files, cache markers and skipped count, query_repo submits a question and cost_delta estimates from static rates defined in the package. GLM and DeepSeek are selectable adapters, not automatic runtime failover."
         }
       },
       {
@@ -184,8 +184,8 @@
           "en": "Version consistency"
         },
         "body": {
-          "zh": "包版本（`__version__`/VERSION/pyproject）、两份 README 的版本徽标、站点标注（页脚与 meta）和 demo 记录由守护测试保持一致：发布时这些表面必须与同一版本号对齐，否则测试失败。v0.10.0 把 README 徽标纳入守护范围，这是最后一个未受保护的版本表面。",
-          "en": "The package version (`__version__`/VERSION/pyproject), both README version chips, the site provenance (footer and meta) and the demo record are held in lockstep by guard tests: a release cannot ship with a stale version surface. v0.10.0 extends the guard to the README chips — the last unguarded surface."
+          "zh": "包版本（`__version__`/VERSION/pyproject）、两份 README 的版本徽标、站点标注（页脚与 meta）和 demo 记录由守护测试保持一致：发布时这些表面必须与同一版本号对齐，否则测试失败。v0.10.0 把 README 徽标纳入守护范围后，所有版本表面都会随发布一起对齐。",
+          "en": "The package version (`__version__`/VERSION/pyproject), both README version chips, the site provenance (footer and meta) and the demo record are held in lockstep by guard tests: a release cannot ship with a stale version surface. Since v0.10.0 brought both README chips into the guard, every version surface tracks the release together."
         }
       },
       {
@@ -194,8 +194,8 @@
           "en": "Reliability"
         },
         "body": {
-          "zh": "缓存文件损坏或不可写时会隔离旧文件并重建，冷启动照常给出计划；同一个引擎换仓库时会按仓库重新锚定缓存，不会把上一个仓库的命中率带过来；每个文件的提示词包装 token 也计入预算，避免报告“刚好放得下”时超出模型窗口。",
-          "en": "A corrupt or unwritable cache is quarantined and rebuilt, so a cold start still yields a plan; a reused engine re-anchors its cache per repository instead of carrying the previous repo's hit rate; and the per-file prompt wrapper is charged to the token budget, so a plan reported as fitting does not overflow the model window."
+          "zh": "缓存文件损坏时会被隔离并重建，路径不可写时会退化为内存缓存，冷启动照常给出计划；同一个引擎换仓库时会按仓库重新锚定缓存，不会把上一个仓库的命中率带过来；每个文件的提示词包装 token 也计入预算，避免报告“刚好放得下”时超出模型窗口；list_files 与 query_repo 使用同一份按预算筛选的计划；含 tokenizer 特殊 token 字面量的文件可正常扫描，带 BOM 的忽略规则保持生效，空模型回答会作为结构化错误返回。",
+          "en": "A corrupt cache is quarantined and rebuilt (an unwritable path falls back to memory), so a cold start still yields a plan; a reused engine re-anchors its cache per repository instead of carrying the previous repo's hit rate; the per-file prompt wrapper is charged to the token budget so a fitting plan does not overflow the window; list_files previews the same budgeted plan query_repo serves; files containing tokenizer special-token literals scan normally, BOM-prefixed ignore rules stay active, and empty model answers surface as structured errors."
         }
       }
     ]

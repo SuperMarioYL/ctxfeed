@@ -1,7 +1,7 @@
 """ctxfeed MCP server — stdio transport for coding agents.
 
-This is the m2 milestone deliverable: a stdio :term:`MCP` server that
-exposes two tools a coding agent (Claude Code, Cursor, Codex) calls to
+A stdio :term:`MCP` server that
+exposes three tools a coding agent (Claude Code, Cursor, Codex) calls to
 query a whole repo in one round-trip, past ChatGPT Projects' 40-file
 ceiling and below Opus per-token cost.
 
@@ -11,14 +11,17 @@ Tools
   window and answer a question in one call. The repo root is resolved
   from the ``CTXFEED_REPO_ROOT`` env var (or ``--repo`` on the CLI).
   Returns the answer + how many files were in context + token count.
-- ``list_files``  — list the ingestible files ctxfeed would place
+- ``list_files``  — list the budgeted files ctxfeed would place
   in-context, with each file's layer (stable_prefix/body) + cache
-  status. Lets the agent see what's about to be served before querying.
+  status + the budget-skipped count. Lets the agent see what's about to
+  be served before querying.
+- ``cost_delta``  — report per-query token cost vs Claude Opus at equal
+  repo size plus files-accepted vs the 40-file cap (read-only).
 
 The server is one long-lived process (stdio); the cache-key store
 (SQLite) persists across calls so re-queries shrink the delta
 (cache-aware). No microservices, no daemon cluster — matches the
-architecture diagram in mvp_plan §4.
+architecture diagram.
 
 Usage (Claude Code)::
 
@@ -95,11 +98,13 @@ def _for_repo(root: Path, model: str) -> CachePlan:
 
 
 def build_server(repo_root: Path | str | None = None, model: Optional[str] = None):
-    """Build the FastMCP server with ``query_repo`` + ``list_files`` tools.
+    """Build the FastMCP server with the repo query tools.
 
-    Returns the :class:`mcp.server.fastmcp.FastMCP` instance. Callers
-    that want a non-stdio transport (e.g. tests) can inspect the tools
-    directly; :func:`run_stdio` runs the stdio transport.
+    Registers ``query_repo``, ``list_files`` and ``cost_delta``.
+    Returns the :class:`mcp.server.fastmcp.FastMCP` instance (or the mcp 2.x
+    ``MCPServer`` equivalent). Callers that want a non-stdio transport (e.g.
+    tests) can inspect the tools directly; :func:`run_stdio` runs the stdio
+    transport.
 
     ``repo_root`` may be a path or None (resolved from env at call time).
     ``model`` selects the backing model (v0.2): ``"glm"`` (default, GLM-5.2 1M)
