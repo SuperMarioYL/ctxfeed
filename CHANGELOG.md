@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-22
+
+### Fixed
+
+- **fix-list-files-token-budget**: `CachePlan.list_files` and CLI `ctxfeed add` now preview the budgeted `ShardPlan` that `query_repo` serves: the listing is derived from a non-persisting budgeted plan, returns only `plan.ordered_chunks()`, and reports the skipped file count. The cache stays cold (no cache keys or ingest runs persisted).
+- **fix-cacheplan-model-window**: `CachePlan` reconciles its `TokenBudget` window and API key with a supplied model client (`GLM` 1,000,000; `DeepSeek` 128,000) while preserving an explicit non-default caller window and leaving a caller-shared `IngestConfig` unmutated.
+- **fix-corrupt-cache-page-crash**: a corrupt SQLite data page (intact header/schema) now routes through the existing quarantine/rebuild/degraded fallback instead of crashing `cost` and planning commands with `sqlite3.DatabaseError`.
+- **fix-header-valid-corrupt-cache-quarantine**: a header-valid but truncated/malformed cache file is quarantined to `cache.db.corrupt-<epoch>` and rebuilt, so the on-disk cache heals instead of degrading to memory on every run; a transient lock still degrades without moving the file.
+- **fix-tokenizer-special-token-crash**: `count_tokens` encodes literal tiktoken special-token text as ordinary content (`disallowed_special=()`), so scanning files containing `<|endoftext|>` and similar tokens no longer crashes `init`, `cost` or planning.
+- **fix-gitignore-bom**: `.gitignore` and `.ctxfeedignore` are read BOM-stripped (`utf-8-sig`), so a leading UTF-8 BOM no longer disables the first ignore pattern.
+- **fix-empty-model-content**: empty or whitespace-only model message content is treated as missing and raises `ModelAPIError` instead of being accepted as a successful answer; no cache keys or ingest runs are written and MCP `query_repo` returns the structured error.
+- **fix-cacheplan-dry-run**: `IngestConfig.dry_run` is propagated into `CachePlan` adapter configs so `dry_run=True` never makes a live provider call.
+
+### Changed
+
+- Bumped version to 0.11.0 (`__version__`, `VERSION`, `pyproject.toml`, both README chips, `web/site.json` provenance + footer tag, `docs/demo-results.json`).
+
 ## [0.10.0] - 2026-11-19
 
 ### Fixed
