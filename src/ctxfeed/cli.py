@@ -261,6 +261,7 @@ def _build_app():
             raise SystemExit(2)
         with _for_repo(root, resolved_model) as cp:
             files = cp.list_files()
+        skipped = files.skipped
         # Filter to the requested path.
         if target == root:
             shown = files
@@ -273,6 +274,7 @@ def _build_app():
         con = _get_console()
         if not shown:
             con.print(f"[dim]No ingestible files under[/dim] {target}")
+            con.print(f"[dim]{skipped} skipped (over token budget)[/dim]")
             return
         t = Table(title=f"{len(shown)} file(s) under {target}", border_style="bright_black")
         t.add_column("layer", style="dim")
@@ -289,6 +291,8 @@ def _build_app():
         con.print(t)
         total = sum(f["tokens"] for f in shown)
         con.print(f"[bold]{total:,}[/bold] tokens across {len(shown)} file(s)")
+        # v0.11 fix (fix-list-files-token-budget): surface the budget-skipped count.
+        con.print(f"[dim]{skipped} skipped (over token budget)[/dim]")
 
     @app.command()
     def cost(

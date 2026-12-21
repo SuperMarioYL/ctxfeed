@@ -67,5 +67,7 @@ class GLMClient(BaseChatClient):
     GLM config defaults; the httpx + dry-run machinery lives in the base.
     """
 
+    context_window = GLM_CONTEXT_WINDOW
+
     def __init__(self, config: GLMConfig | None = None):
         super().__init__(config or GLM_CONFIG_DEFAULTS)

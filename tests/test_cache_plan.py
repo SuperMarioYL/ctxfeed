@@ -174,3 +174,214 @@ def test_scan_repo_ctxfeedignore_overrides_gitignore(tmp_path: Path):
     paths = sorted(c.path for c in chunks)
     assert "keep.py" in paths
     assert "local.py" not in paths  # ctxfeedignored
+
+
+# ---------------------------------------------------------------------------
+# v0.11.0 fixes: fix-list-files-token-budget, fix-cacheplan-model-window,
+# fix-cacheplan-dry-run
+# ---------------------------------------------------------------------------
+
+from ctxfeed import models as models_module
+from ctxfeed.ingest import count_tokens
+from ctxfeed.models import ModelConfig
+from ctxfeed.models.deepseek import DeepSeekConfig
+
+_ENV_KEYS = ("ZHIPU_API_KEY", "GLM_API_KEY", "DEEPSEEK_API_KEY", "CTXFEED_MODEL")
+
+
+@pytest.fixture()
+def clean_env(monkeypatch):
+    for key in _ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+
+def _text_with_tokens(target: int) -> str:
+    """Build deterministic content whose count_tokens() equals ``target``."""
+    unit = "x = 1\n"
+    per = max(1, count_tokens(unit))
+    text = unit * (target // per)
+    extra = ""
+    while count_tokens(text + extra) < target and len(extra) < target * 8:
+        extra += "a"
+    return text + extra
+
+
+def _make_budget_repo(tmp_path: Path, n_files: int, target_tokens: int) -> Path:
+    repo = tmp_path / "budget_repo"
+    repo.mkdir()
+    body = _text_with_tokens(target_tokens)
+    assert count_tokens(body) == target_tokens
+    for i in range(n_files):
+        (repo / f"mod{i}.py").write_text(body, encoding="utf-8")
+    return repo
+
+
+def _mcp_tools(repo: Path) -> dict:
+    from ctxfeed import mcp_server as ms_module
+
+    server = ms_module.build_server(str(repo))
+    return {t.name: t.fn for t in server._tool_manager.list_tools()}
+
+
+def test_list_files_fits_budget_and_matches_query(tmp_path: Path, clean_env):
+    """list_files serves only the budgeted plan query_repo actually sends."""
+    repo = _make_budget_repo(tmp_path, 4, 43_200)
+    cfg = IngestConfig(cache_db=str(tmp_path / "cache.db"))
+    with CachePlan.for_repo(repo, model="deepseek", config=cfg) as cp:
+        assert cp.config.window == DEEPSEEK_CONTEXT_WINDOW
+        files = cp.list_files()
+        assert len(files) == 2
+        assert files.skipped == 2
+        # list_files is read-only: the cache stays cold.
+        cache = CacheStore(cp.config.cache_db)
+        assert cache.cached_hashes() == set()
+        runs = cache._connect().execute("SELECT count(*) FROM ingest_runs").fetchone()
+        assert runs[0] == 0
+        qr = cp.query("where is auth?")
+    assert qr.files_in_context == len(files)
+
+
+def test_mcp_list_files_reports_budgeted_files_and_skipped(tmp_path: Path, clean_env):
+    repo = _make_budget_repo(tmp_path, 4, 43_200)
+    tools = _mcp_tools(repo)
+    out = tools["list_files"](repo=str(repo), model="deepseek")
+    assert "2 ingestible files" in out
+    assert "2 skipped" in out
+    # read-only: no cache keys or ingest runs persisted by list_files
+    cache = CacheStore(str(repo / ".ctxfeed" / "cache.db"))
+    assert cache.cached_hashes() == set()
+    runs = cache._connect().execute("SELECT count(*) FROM ingest_runs").fetchone()
+    assert runs[0] == 0
+    answer = tools["query_repo"](question="q", repo=str(repo), model="deepseek")
+    assert "2 files in context" in answer
+
+
+def test_list_files_respects_explicit_custom_window(tmp_path: Path, clean_env):
+    repo = _make_budget_repo(tmp_path, 8, 109)
+    cfg = IngestConfig(
+        window=400, headroom=50, cache_db=str(tmp_path / "cache.db")
+    )
+    with CachePlan(repo, config=cfg) as cp:
+        assert cp.config.window == 400  # explicit non-default window preserved
+        files = cp.list_files()
+        assert len(files) == 2
+        assert files.skipped == 6
+        assert sum(f["tokens"] for f in files) == 218
+        plan = cp.plan().plan
+    assert [f["path"] for f in files] == [c.path for c in plan.ordered_chunks()]
+    assert plan.total_tokens == 218
+    assert plan.files == 2
+    with CachePlan(repo, config=cfg) as cp:
+        qr = cp.query("q")
+    assert qr.files_in_context == 2
+
+
+def test_list_files_under_budget_lists_all_files(tmp_path: Path, clean_env):
+    repo = _make_budget_repo(tmp_path, 4, 43_200)
+    cfg = IngestConfig(cache_db=str(tmp_path / "cache.db"))
+    with CachePlan.for_repo(repo, model="glm", config=cfg) as cp:
+        files = cp.list_files()
+        assert len(files) == 4
+        assert files.skipped == 0
+        qr = cp.query("q")
+    assert qr.files_in_context == 4
+
+
+def test_cli_add_reports_budgeted_files_and_skipped(tmp_path: Path, clean_env):
+    repo = _make_budget_repo(tmp_path, 4, 43_200)
+    from typer.testing import CliRunner
+
+    from ctxfeed.cli import get_app
+
+    result = CliRunner().invoke(
+        get_app(),
+        ["add", str(repo), "--repo", str(repo), "--model", "deepseek"],
+    )
+    assert result.exit_code == 0, result.stdout
+    assert "2 skipped" in result.stdout
+    assert "mod0.py" in result.stdout
+    assert "mod2.py" not in result.stdout  # over-budget file not listed
+    cache = CacheStore(str(repo / ".ctxfeed" / "cache.db"))
+    assert cache.cached_hashes() == set()
+    runs = cache._connect().execute("SELECT count(*) FROM ingest_runs").fetchone()
+    assert runs[0] == 0
+
+
+def test_cacheplan_reconciles_window_with_supplied_deepseek_client(tmp_path: Path):
+    repo = _make_budget_repo(tmp_path, 8, 63_700)  # ~509.6k tokens total
+    shared = IngestConfig(cache_db=str(tmp_path / "cache.db"))
+    client = DeepSeekClient(DeepSeekConfig(api_key="k"))
+    with CachePlan(repo, config=shared, model=client) as cp:
+        assert cp.config.window == 128_000
+        assert cp.config.api_key == "k"
+        res = cp.plan()
+        assert res.plan.budget.window == 128_000
+        assert res.plan.files == 1
+        assert len(res.plan.skipped) == 7
+        assert count_tokens(res.prompt) <= 128_000 - 8_000
+    # caller-shared config untouched
+    assert shared.window == 1_000_000
+    assert shared.api_key == ""
+
+
+class _RecordingHttpx:
+    def __init__(self):
+        self.posts: list = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def post(self, url, json=None, headers=None):
+        self.posts.append((url, json, headers))
+        raise AssertionError("dry-run must not make a live provider call")
+
+
+def test_cacheplan_dry_run_propagates_to_all_entry_points(tmp_path: Path, monkeypatch):
+    repo = _make_budget_repo(tmp_path, 2, 20)
+    for key in _ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    # A key in the environment must not turn dry_run=True into a live call.
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "env-key")
+    recorder = _RecordingHttpx()
+    monkeypatch.setattr(models_module.httpx, "Client", lambda **kw: recorder)
+
+    with CachePlan.for_repo(
+        repo, model="deepseek", config=IngestConfig(dry_run=True)
+    ) as cp:
+        assert cp.model.config.effective_dry_run() is True
+        assert cp.ingest().dry_run is True
+        assert "[dry-run" in cp.query("q").answer
+
+    with CachePlan.for_repo(
+        repo, config=IngestConfig(dry_run=True, api_key="k")
+    ) as cp:
+        assert cp.model.config.effective_dry_run() is True
+        assert cp.ingest().dry_run is True
+        assert "[dry-run" in cp.query("q").answer
+
+    with CachePlan(
+        repo, config=IngestConfig(dry_run=True, api_key="k")
+    ) as cp:
+        assert cp.model.config.effective_dry_run() is True
+        assert cp.ingest().dry_run is True
+        assert "[dry-run" in cp.query("q").answer
+
+    supplied = DeepSeekClient(DeepSeekConfig(api_key="env-key"))
+    with CachePlan(
+        repo, config=IngestConfig(dry_run=True), model=supplied
+    ) as cp:
+        assert cp.model.config.effective_dry_run() is True
+        assert "[dry-run" in cp.query("q").answer
+
+    assert recorder.posts == []
+
+    # Control: dry_run=False with a key still selects the live path.
+    control = CachePlan(
+        repo,
+        config=IngestConfig(api_key="k", cache_db=str(tmp_path / "live.db")),
+    )
+    assert control.model.config.effective_dry_run() is False
+    control.close()

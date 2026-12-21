@@ -30,7 +30,7 @@ Design notes:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -49,17 +49,27 @@ from .ingest import (
 )
 from .models import ModelClient, ModelResponse
 from .models.glm import GLMClient, GLMConfig, GLM_CONTEXT_WINDOW
-from .models.deepseek import (
-    DEEPSEEK_CONTEXT_WINDOW,
-    DeepSeekClient,
-    DeepSeekConfig,
-)
+from .models.deepseek import DeepSeekClient, DeepSeekConfig
 from .shard import ShardPlan, build_shard_plan
 
 __all__ = [
     "CachePlan",
+    "FileListing",
     "PlanResult",
 ]
+
+
+class FileListing(list):
+    """List of ingestible file dicts plus the budget-skipped count.
+
+    Behaves like the plain ``list[dict]`` :meth:`CachePlan.list_files` used to
+    return, while carrying ``skipped`` so the CLI and MCP surfaces can report
+    the files the budgeted ShardPlan leaves out.
+    """
+
+    def __init__(self, items: list[dict], skipped: int):
+        super().__init__(items)
+        self.skipped = skipped
 
 
 @dataclass
@@ -96,6 +106,25 @@ class PlanResult:
         d["dry_run"] = self.dry_run
         d["prompt_chars"] = len(self.prompt)
         return d
+
+
+def _with_dry_run(model: ModelClient) -> ModelClient:
+    """Return a client whose adapter config honors ``dry_run=True``.
+
+    v0.11 fix (fix-cacheplan-dry-run): CachePlan built adapter configs from
+    ``api_key`` only, dropping ``IngestConfig.dry_run``, so a dry-run plan with
+    a key present made live provider calls. Known adapters are rebuilt from a
+    replaced config (caller's client object untouched); other clients have
+    their dataclass config replaced in place.
+    """
+    cfg = getattr(model, "config", None)
+    if not is_dataclass(cfg) or getattr(cfg, "dry_run", False):
+        return model
+    forced = replace(cfg, dry_run=True)
+    if isinstance(model, (GLMClient, DeepSeekClient)):
+        return type(model)(forced)
+    model.config = forced
+    return model
 
 
 class CachePlan:
@@ -153,9 +182,30 @@ class CachePlan:
         # model with a key, we mirror it into the config so window/budget
         # stay consistent.
         if model is None:
-            glm_cfg = GLMConfig(api_key=self.config.api_key)
+            glm_cfg = GLMConfig(
+                api_key=self.config.api_key,
+                dry_run=self.config.dry_run,
+            )
             model = GLMClient(glm_cfg)
+        elif self.config.dry_run:
+            # v0.11 fix (fix-cacheplan-dry-run): honor IngestConfig.dry_run even
+            # when the caller supplied a live-looking client.
+            model = _with_dry_run(model)
         self.model = model
+        # v0.11 fix (fix-cacheplan-model-window): reconcile the TokenBudget
+        # window with the model adapter's context window (GLM 1M, DeepSeek
+        # 128k) and mirror the model's api_key, using replace() so a
+        # caller-shared IngestConfig is never mutated. An explicit non-default
+        # caller window (e.g. IngestConfig(window=400)) is preserved.
+        model_window = getattr(model, "context_window", None)
+        window = self.config.window
+        if model_window is not None and window == GLM_CONTEXT_WINDOW:
+            window = model_window
+        self.config = replace(
+            self.config,
+            window=window,
+            api_key=model.config.api_key or self.config.api_key,
+        )
         self.cache = CacheStore(self.config.cache_db)
 
     @classmethod
@@ -183,32 +233,19 @@ class CachePlan:
         cfg = config or IngestConfig()
         if model == "deepseek":
             ds_cfg = deepseek or DeepSeekConfig(
-                api_key=os.environ.get("DEEPSEEK_API_KEY", "")
-            )
-            # Recompute the budget window against DeepSeek V4's 128k context.
-            # v0.8 fix (fix-for-repo-mutates-shared-config): build the
-            # effective config with replace() instead of mutating the
-            # caller's object — a shared IngestConfig used for a deepseek
-            # plan then a glm plan used to carry DeepSeek's 128k window into
-            # every later plan (the glm branch never reset it), silently
-            # shrinking the GLM budget to 12.8%. Mirrors the cache_db
-            # anchoring pattern in __init__ ("replace() keeps a
-            # caller-shared config object untouched").
-            cfg = replace(
-                cfg,
-                window=DEEPSEEK_CONTEXT_WINDOW,
-                api_key=ds_cfg.api_key or cfg.api_key,
+                api_key=os.environ.get("DEEPSEEK_API_KEY", ""),
+                dry_run=cfg.dry_run,
             )
             client: ModelClient = DeepSeekClient(ds_cfg)
         else:
-            glm_cfg = glm or GLMConfig(api_key=cfg.api_key)
-            if glm is not None:
-                # Mirror the GLM api_key into the ingest config so the budget
-                # stays consistent. Window stays at the IngestConfig default
-                # (1_000_000 for GLM-5.2). replace() — never mutate the
-                # caller's config (v0.8 fix, same as the deepseek branch).
-                cfg = replace(cfg, api_key=glm_cfg.api_key)
+            glm_cfg = glm or GLMConfig(
+                api_key=cfg.api_key,
+                dry_run=cfg.dry_run,
+            )
             client = GLMClient(glm_cfg)
+        # The model adapter's context_window and api_key are reconciled with the
+        # config inside __init__ (v0.11 fix-cacheplan-model-window /
+        # fix-cacheplan-dry-run); for_repo only selects the adapter.
         return cls(root, config=cfg, model=client)
 
     # -- core operations ------------------------------------------------
@@ -323,14 +360,18 @@ class CachePlan:
             tokens_in_context=plan.total_tokens,
         )
 
-    def list_files(self) -> list[dict]:
-        """List all ingestible files with layer + cache metadata.
+    def list_files(self) -> FileListing:
+        """List the files the budgeted ShardPlan would serve in-context.
 
-        The m2 MCP ``list_files`` tool. Lighter than :meth:`plan` — no
-        prompt rendering, just the scan + cache lookup.
+        The m2 MCP ``list_files`` tool and CLI ``add`` preview. v0.11 fix
+        (fix-list-files-token-budget): derived from the same non-persisting
+        budgeted plan :meth:`query` serves (scan + TokenBudget fit), so files
+        the budget skips are not reported as ingestible; only
+        ``plan.ordered_chunks()`` are listed. Read-only: the cache lookup does
+        not persist keys or record a run.
         """
-        chunks = scan_repo(self.root, self.config)
-        return [
+        plan, _prompt = self._build_plan()
+        files = [
             {
                 "path": c.path,
                 "tokens": c.tokens,
@@ -338,8 +379,9 @@ class CachePlan:
                 "layer": c.layer,
                 "cached": self.cache.get(c.hash) is not None,
             }
-            for c in chunks
+            for c in plan.ordered_chunks()
         ]
+        return FileListing(files, skipped=len(plan.skipped))
 
     def cost_delta(
         self,

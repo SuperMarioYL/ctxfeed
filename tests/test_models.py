@@ -183,3 +183,138 @@ def test_model_api_error_attributes():
     assert err.status_code == 502
     assert err.model == "deepseek-chat"
     assert err.body == "upstream"
+
+
+# ---------------------------------------------------------------------------
+# v0.11.0 fix-empty-model-content
+# ---------------------------------------------------------------------------
+
+import json
+from pathlib import Path
+
+from ctxfeed.cache_plan import CachePlan
+from ctxfeed.ingest import CacheStore, IngestConfig, IngestEngine
+
+
+@pytest.mark.parametrize("content", ["", "   ", "\n\t "])
+def test_base_chat_client_empty_or_whitespace_content_raises_model_api_error(
+    monkeypatch, content
+):
+    payload = {
+        "choices": [
+            {"message": {"content": content}, "finish_reason": "content_filter"}
+        ],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 0},
+    }
+    fake = _patch_httpx(
+        monkeypatch,
+        [_FakeResp(200, payload=payload, text=json.dumps(payload))],
+    )
+    client = _live_client()
+    with pytest.raises(ModelAPIError) as ei:
+        client.query("prompt", "where is auth?")
+    err = ei.value
+    assert err.status_code == 200
+    assert "no message content" in str(err)
+    assert len(fake.posts) == 1
+
+
+@pytest.mark.parametrize("content", ["", "   "])
+def test_call_glm_empty_or_whitespace_content_raises_model_api_error(
+    tmp_path: Path, monkeypatch, content
+):
+    from ctxfeed import ingest as ingest_module
+
+    payload = {
+        "choices": [
+            {"message": {"content": content}, "finish_reason": "content_filter"}
+        ],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 0},
+    }
+    fake = _FakeClient([_FakeResp(200, payload=payload, text=json.dumps(payload))])
+    monkeypatch.setattr(ingest_module.httpx, "Client", lambda **kw: fake)
+    monkeypatch.setattr(ingest_module.time, "sleep", lambda _s: None)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    cfg = IngestConfig(
+        api_key="k-test",
+        api_base="https://example.test/v1",
+        cache_db=str(tmp_path / "cache.db"),
+    )
+    with IngestEngine(cfg) as engine:
+        with pytest.raises(ModelAPIError) as ei:
+            engine.ingest_repo(repo)
+    assert ei.value.status_code == 200
+    assert len(fake.posts) == 1
+
+
+def test_cacheplan_empty_content_does_not_warm_cache(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    payload = {
+        "choices": [
+            {"message": {"content": ""}, "finish_reason": "content_filter"}
+        ]
+    }
+    _patch_httpx(
+        monkeypatch,
+        [_FakeResp(200, payload=payload, text=json.dumps(payload))],
+    )
+    cfg = IngestConfig(cache_db=str(tmp_path / "cache.db"))
+    client = BaseChatClient(
+        ModelConfig(
+            api_key="k-test",
+            api_base="https://example.test/v1",
+            model="glm-5.2",
+        )
+    )
+    cp = CachePlan(repo, config=cfg, model=client)
+    with pytest.raises(ModelAPIError):
+        cp.query("where is auth?")
+    cp.close()
+    cache = CacheStore(cfg.cache_db)
+    assert cache.cached_hashes() == set()
+    runs = cache._connect().execute("SELECT count(*) FROM ingest_runs").fetchone()
+    assert runs[0] == 0
+
+
+def test_mcp_query_repo_surfaces_empty_content_error(tmp_path: Path, monkeypatch):
+    from ctxfeed import mcp_server as ms_module
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    payload = {
+        "choices": [
+            {"message": {"content": ""}, "finish_reason": "content_filter"}
+        ]
+    }
+    _patch_httpx(
+        monkeypatch,
+        [_FakeResp(200, payload=payload, text=json.dumps(payload))],
+    )
+    cfg = IngestConfig(cache_db=str(tmp_path / "cache.db"))
+
+    def _patched_for_repo(root, model):
+        return CachePlan(
+            root,
+            config=cfg,
+            model=BaseChatClient(
+                ModelConfig(
+                    api_key="k-test",
+                    api_base="https://example.test/v1",
+                    model="glm-5.2",
+                )
+            ),
+        )
+
+    monkeypatch.setattr(ms_module, "_for_repo", _patched_for_repo)
+    server = ms_module.build_server(str(repo))
+    tools = {t.name: t.fn for t in server._tool_manager.list_tools()}
+    out = tools["query_repo"](question="where is auth?", repo=str(repo), model="")
+    assert out.startswith("[ctxfeed] error:")
+    assert "no message content" in out
+    cache = CacheStore(cfg.cache_db)
+    assert cache.cached_hashes() == set()

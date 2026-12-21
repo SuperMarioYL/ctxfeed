@@ -228,3 +228,107 @@ def test_ingest_order_prompt_fits_reserved_window(envelope_repo: Path):
     assert skipped, "content-only packing fits every file but the prompt would overflow"
     prompt_tokens = count_tokens(format_ingest_prompt(ordered, cfg))
     assert prompt_tokens <= content
+
+
+# ===========================================================================
+# v0.11.0 cache fixes: fix-corrupt-cache-page-crash,
+# fix-header-valid-corrupt-cache-quarantine
+# ===========================================================================
+
+
+def _warm_cache(repo: Path) -> Path:
+    with CachePlan.for_repo(repo) as cp:
+        cp.plan()
+    db = repo / ".ctxfeed" / "cache.db"
+    assert db.is_file()
+    return db
+
+
+def _corrupt_cache_page(db: Path) -> None:
+    raw = bytearray(db.read_bytes())
+    assert len(raw) > 12288
+    raw[8192:12288] = b"\xAA" * (12288 - 8192)
+    db.write_bytes(raw)
+
+
+def test_corrupt_cache_page_degrades_to_cold_start(tmp_path: Path, clean_env):
+    """An intact header/schema with a corrupt data page quarantines + rebuilds."""
+    repo = _write_repo(tmp_path / "repo")
+    db = _warm_cache(repo)
+    _corrupt_cache_page(db)
+
+    with CachePlan.for_repo(repo) as cp:
+        _delta, fv = cp.cost_and_files()
+        assert fv["files_accepted"] == 2
+
+    assert len(list(db.parent.glob("cache.db.corrupt-*"))) == 1
+    assert db.is_file()
+    with CacheStore(str(db)) as store:
+        assert store.delta({"deadbeef"}) == {"deadbeef"}
+    with CachePlan.for_repo(repo) as cp2:
+        result = cp2.plan()
+    assert result.plan.cache_hit_rate == 0.0
+
+
+def test_cli_cost_survives_corrupt_cache_page(tmp_path: Path, clean_env):
+    from typer.testing import CliRunner
+
+    from ctxfeed.cli import get_app
+
+    repo = _write_repo(tmp_path / "repo")
+    db = _warm_cache(repo)
+    _corrupt_cache_page(db)
+
+    result = CliRunner().invoke(get_app(), ["cost", "--repo", str(repo)])
+
+    assert result.exit_code == 0, result.stdout
+    assert "cost-delta" in result.stdout
+    assert len(list(db.parent.glob("cache.db.corrupt-*"))) == 1
+
+
+def test_header_valid_corrupt_cache_quarantines_and_heals(tmp_path: Path, clean_env):
+    """A truncated cache that keeps the SQLite header is quarantined + rebuilt."""
+    repo = _write_repo(tmp_path / "repo")
+    db = _warm_cache(repo)
+    raw = db.read_bytes()
+    assert raw[:16] == b"SQLite format 3\x00"
+    db.write_bytes(raw[:100])
+
+    with CachePlan.for_repo(repo) as cp:
+        first = cp.plan()
+        assert cp.cache.degraded is False
+    assert first.plan.cache_hit_rate == 0.0
+    assert len(list(db.parent.glob("cache.db.corrupt-*"))) == 1
+    assert db.is_file()
+
+    with CachePlan.for_repo(repo) as cp2:
+        second = cp2.plan()
+        assert cp2.cache.degraded is False
+    assert second.plan.cache_hit_rate == 1.0
+
+
+def test_locked_valid_cache_degrades_without_quarantine(
+    tmp_path: Path, clean_env, monkeypatch
+):
+    """A transient 'database is locked' keeps the valid cache file in place."""
+    import sqlite3
+
+    repo = _write_repo(tmp_path / "repo")
+    db = _warm_cache(repo)
+    before = db.read_bytes()
+    orig_open = CacheStore._open
+
+    def locked_open(self, path):
+        if path != ":memory:":
+            raise sqlite3.OperationalError("database is locked")
+        return orig_open(self, path)
+
+    monkeypatch.setattr(CacheStore, "_open", locked_open)
+    with CachePlan.for_repo(repo) as cp:
+        result = cp.plan()
+        assert cp.cache.degraded is True
+        assert "locked" in cp.cache.degraded_reason
+
+    assert not list(db.parent.glob("cache.db.corrupt-*"))
+    assert db.read_bytes() == before
+    assert result.plan.cache_hit_rate == 0.0

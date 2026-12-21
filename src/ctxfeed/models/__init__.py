@@ -91,6 +91,13 @@ def _extract_message_content(data: Any) -> str | None:
         msg = choices[0].get("message") or {}
         if isinstance(msg, dict):
             content = msg.get("content")
+    # v0.11 fix (fix-empty-model-content): an empty or whitespace-only content
+    # string is a missing answer (e.g. finish_reason "content_filter"), not a
+    # successful one. Treat it as None so both callers take the existing
+    # ModelAPIError branch instead of warming the cache / returning an empty
+    # answer.
+    if not isinstance(content, str) or not content.strip():
+        return None
     return content
 
 

@@ -173,13 +173,21 @@ def build_server(repo_root: Path | str | None = None, model: Optional[str] = Non
         """List the ingestible files ctxfeed would serve in-context.
 
         One line per file: path · tokens · layer · cached?. Useful for
-        an agent to see what's about to be served before querying.
+        an agent to see what's about to be served before querying. Lists
+        only the budgeted ShardPlan's served files and reports how many
+        scanned files the token budget skipped (v0.11).
         """
         with _plan(repo, model) as cp:
             files = cp.list_files()
+        skipped = files.skipped
         if not files:
-            return "[ctxfeed] no ingestible files found in repo"
-        lines = [f"[ctxfeed] {len(files)} ingestible files"]
+            return (
+                f"[ctxfeed] no ingestible files found in repo "
+                f"({skipped} skipped)"
+            )
+        lines = [
+            f"[ctxfeed] {len(files)} ingestible files ({skipped} skipped)"
+        ]
         for f in files:
             cached = "cached" if f["cached"] else "new"
             lines.append(

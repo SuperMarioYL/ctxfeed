@@ -280,3 +280,86 @@ def test_ingest_engine_raises_on_missing_root(tmp_path: Path):
     with IngestEngine(cfg) as engine:
         with pytest.raises(FileNotFoundError):
             engine.ingest_repo(tmp_path / "nope")
+
+
+# ---------------------------------------------------------------------------
+# v0.11.0 fixes: fix-tokenizer-special-token-crash, fix-gitignore-bom
+# ---------------------------------------------------------------------------
+
+_SPECIAL_TOKENS = (
+    "<|endoftext|>",
+    "<|fim_prefix|>",
+    "<|fim_middle|>",
+    "<|fim_suffix|>",
+    "<|endofprompt|>",
+)
+
+
+def test_count_tokens_handles_special_token_literals():
+    for token in _SPECIAL_TOKENS:
+        assert count_tokens(token) >= 1
+    assert count_tokens("ordinary text") > 0
+
+
+def test_scan_and_cli_and_mcp_handle_special_token_files(tmp_path: Path, monkeypatch):
+    for key in ("ZHIPU_API_KEY", "GLM_API_KEY", "DEEPSEEK_API_KEY", "CTXFEED_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "prompt_tmpl.py").write_text(
+        "DELIMS = " + ", ".join(repr(t) for t in _SPECIAL_TOKENS) + "\n",
+        encoding="utf-8",
+    )
+
+    chunks = scan_repo(repo, IngestConfig())
+    paths = {c.path for c in chunks}
+    assert {"keep.py", "prompt_tmpl.py"} <= paths
+
+    from typer.testing import CliRunner
+
+    from ctxfeed import mcp_server as ms_module
+    from ctxfeed.cli import get_app
+
+    runner = CliRunner()
+    init_res = runner.invoke(get_app(), ["init", "--repo", str(repo), "--quiet"])
+    assert init_res.exit_code == 0, init_res.stdout
+    cost_res = runner.invoke(get_app(), ["cost", "--repo", str(repo)])
+    assert cost_res.exit_code == 0, cost_res.stdout
+
+    server = ms_module.build_server(str(repo))
+    tools = {t.name: t.fn for t in server._tool_manager.list_tools()}
+    listing = tools["list_files"](repo=str(repo), model="")
+    assert "prompt_tmpl.py" in listing
+    answer = tools["query_repo"](question="q", repo=str(repo), model="")
+    assert "files in context" in answer
+
+
+def test_gitignore_utf8_bom_first_pattern_active(tmp_path: Path):
+    (tmp_path / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "secrets.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_bytes(b"\xef\xbb\xbfsecrets.json\n")
+
+    from ctxfeed.ingest import _load_ignore_spec
+
+    spec = _load_ignore_spec(tmp_path)
+    assert spec is not None
+    assert spec.match_file("secrets.json") is True
+    paths = sorted(c.path for c in scan_repo(tmp_path, IngestConfig()))
+    assert "secrets.json" not in paths
+    assert paths == ["keep.py"]
+
+
+def test_ctxfeedignore_utf8_bom_and_comment_first_pattern(tmp_path: Path):
+    (tmp_path / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "local.py").write_text("y = 2\n", encoding="utf-8")
+    (tmp_path / "generated.py").write_text("z = 3\n", encoding="utf-8")
+    (tmp_path / ".ctxfeedignore").write_bytes(b"\xef\xbb\xbflocal.py\n")
+    (tmp_path / ".gitignore").write_bytes(
+        b"\xef\xbb\xbf# comment first\ngenerated.py\n"
+    )
+
+    paths = sorted(c.path for c in scan_repo(tmp_path, IngestConfig()))
+    assert "local.py" not in paths
+    assert "generated.py" not in paths
+    assert "keep.py" in paths

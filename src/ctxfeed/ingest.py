@@ -228,7 +228,11 @@ def count_tokens(text: str) -> int:
         return 0
     enc = _get_encoder()
     if enc is not None:
-        return len(enc.encode(text))
+        # v0.11 fix (fix-tokenizer-special-token-crash): literal special-token
+        # text such as "<|endoftext|>" is ordinary file content to ctxfeed;
+        # the default disallowed_special="all" raised ValueError while
+        # scanning such a file and crashed every command.
+        return len(enc.encode(text, disallowed_special=()))
     return max(1, len(text) // 4)
 
 
@@ -326,8 +330,11 @@ def _load_ignore_spec(root: Path) -> Any:
         p = root / name
         if p.is_file():
             try:
+                # v0.11 fix (fix-gitignore-bom): utf-8-sig strips a leading
+                # UTF-8 BOM that otherwise became part of the first pattern
+                # ("\ufeffsecrets.json") and silently disabled it.
                 patterns.extend(
-                    p.read_text(encoding="utf-8", errors="replace").splitlines()
+                    p.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                 )
             except OSError:
                 continue
@@ -688,7 +695,14 @@ class CacheStore:
         self.degraded_reason = ""
 
     def _open(self, db_path: str) -> sqlite3.Connection:
-        """Connect and ensure the schema. Raises on an unusable path/file."""
+        """Connect, ensure the schema, and validate the DB is readable.
+
+        Raises on an unusable path/file. v0.11 fix (fix-corrupt-cache-page-crash):
+        CREATE TABLE only touches the schema page, so a corrupt data page was
+        first hit later by an unguarded SELECT in delta()/get() and crashed the
+        plan command. Probe the database inside the guarded open so page-level
+        corruption routes through the quarantine/rebuild fallback too.
+        """
         db_dir = os.path.dirname(db_path)
         if db_dir and db_path != ":memory:":
             os.makedirs(db_dir, exist_ok=True)
@@ -718,39 +732,72 @@ class CacheStore:
                 )
                 """
             )
+            check = conn.execute("PRAGMA quick_check").fetchall()
+            if not check or any(row[0] != "ok" for row in check):
+                raise sqlite3.DatabaseError("database disk image is malformed")
+            conn.execute("SELECT file_hash FROM cache_keys LIMIT 1").fetchall()
+            conn.execute("SELECT run_id FROM ingest_runs LIMIT 1").fetchall()
         except BaseException:
             conn.close()
             raise
         conn.commit()
         return conn
 
-    def _quarantine(self, exc: BaseException) -> None:
-        """Move an unusable cache file aside so the next open can rebuild it.
+    @staticmethod
+    def _is_corruption(exc: BaseException) -> bool:
+        """True when ``exc`` indicates the cache file itself is corrupt.
 
-        Only a file that is not a SQLite database is moved: a transient failure
-        on a valid file (e.g. "database is locked" from a concurrent ctxfeed
-        process — still a ``sqlite3.DatabaseError``) must not discard the
-        caller's cache.
+        v0.11 fix (fix-header-valid-corrupt-cache-quarantine): classification no
+        longer relies on the 16-byte SQLite header (a truncated/malformed file
+        keeps the header). Corruption errors (SQLITE_CORRUPT / SQLITE_NOTADB /
+        "malformed" / "not a database") are quarantined and rebuilt; a transient
+        lock ("database is locked") must leave the valid file in place.
+        """
+        code = getattr(exc, "sqlite_errorcode", None)
+        corrupt_codes = {
+            getattr(sqlite3, "SQLITE_CORRUPT", -1),
+            getattr(sqlite3, "SQLITE_NOTADB", -1),
+        }
+        if code in corrupt_codes:
+            return True
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in (
+                "not a database",
+                "malformed",
+                "corrupt",
+                "database disk image",
+            )
+        )
+
+    def _quarantine(self, exc: BaseException) -> bool:
+        """Move a corrupt cache file aside so the next open can rebuild it.
+
+        Returns True when the file was moved. Called only for corruption
+        failures (see :meth:`_is_corruption`); a transient lock or an
+        unwritable path keeps the file in place and degrades to :memory:.
         """
         reason = f"{type(exc).__name__}: {exc}"
         if os.path.isfile(self.db_path):
             try:
-                with open(self.db_path, "rb") as fh:
-                    is_sqlite = fh.read(16) == b"SQLite format 3\x00"
+                quarantined = f"{self.db_path}.corrupt-{int(time.time())}"
+                os.replace(self.db_path, quarantined)
+                print(
+                    f"ctxfeed: discarded unusable cache {self.db_path} "
+                    f"({reason}); rebuilding it.",
+                    file=sys.stderr,
+                )
+                return True
             except OSError:
-                is_sqlite = False
-            if not is_sqlite:
-                try:
-                    quarantined = f"{self.db_path}.corrupt-{int(time.time())}"
-                    os.replace(self.db_path, quarantined)
-                    print(
-                        f"ctxfeed: discarded unusable cache {self.db_path} "
-                        f"({reason}); rebuilding it.",
-                        file=sys.stderr,
-                    )
-                    return
-                except OSError:
-                    pass
+                pass
+        return False
+
+    def _degrade(self, exc: BaseException) -> None:
+        """Fall back to an in-memory store for this run."""
+        reason = f"{type(exc).__name__}: {exc}"
+        self.degraded = True
+        self.degraded_reason = reason
         print(
             f"ctxfeed: cannot use cache {self.db_path} ({reason}); "
             f"using an in-memory cache for this run.",
@@ -758,7 +805,7 @@ class CacheStore:
         )
 
     def _connect(self) -> sqlite3.Connection:
-        """Open (and lazily initialise) the store.
+        """Open (and lazily initialise) the store, healing corrupt files.
 
         v0.10 fix (fix-cache-store-corrupt-db-crash): a corrupt/truncated cache
         file used to raise ``sqlite3.DatabaseError`` ("file is not a database")
@@ -767,19 +814,26 @@ class CacheStore:
         bad file and rebuild; if the path itself is unusable (a directory, a
         read-only checkout) fall back to an in-memory store for this run. Only
         sqlite3/OS errors are caught — programming errors still surface.
+
+        v0.11: corruption detection now also covers data pages (via the open
+        probe) and header-valid corrupt files (via error classification); only a
+        corrupt file is moved aside, while a transient lock / unusable path
+        degrades to memory without moving it.
         """
         if self._conn is None:
             try:
                 self._conn = self._open(self.db_path)
                 return self._conn
             except (sqlite3.DatabaseError, OSError) as exc:
-                self._quarantine(exc)
-            try:
-                self._conn = self._open(self.db_path)
-            except (sqlite3.DatabaseError, OSError) as exc:
-                self.degraded = True
-                self.degraded_reason = f"{type(exc).__name__}: {exc}"
-                self._conn = self._open(":memory:")
+                first_exc = exc
+            if self._is_corruption(first_exc) and self._quarantine(first_exc):
+                try:
+                    self._conn = self._open(self.db_path)
+                    return self._conn
+                except (sqlite3.DatabaseError, OSError) as exc:
+                    first_exc = exc
+            self._degrade(first_exc)
+            self._conn = self._open(":memory:")
         return self._conn
 
     def get(self, file_hash: str) -> dict | None:

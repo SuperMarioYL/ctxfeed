@@ -75,5 +75,7 @@ class DeepSeekClient(BaseChatClient):
     the deterministic stable-prefix ordering is what makes the cache hit.
     """
 
+    context_window = DEEPSEEK_CONTEXT_WINDOW
+
     def __init__(self, config: DeepSeekConfig | None = None):
         super().__init__(config or DEEPSEEK_CONFIG_DEFAULTS)
